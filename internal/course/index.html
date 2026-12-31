@@ -1,0 +1,101 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>选课工作台 · SWJTU CLI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#152e42;font:15px/1.6 "Microsoft YaHei",sans-serif}header{background:#102e43;color:white}header div,main{width:min(1180px,94%);margin:auto}header div,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header div{padding:20px 0;justify-content:space-between}header strong{letter-spacing:2px}header time{font:17px monospace;color:#95e7d6}h1{font-size:27px;margin:24px 0 2px}h2{font-size:18px;margin:0 0 14px}p{margin:4px 0 14px;color:#556879}article{background:white;border:1px solid #dce3ea;border-radius:14px;padding:22px;margin-bottom:16px;box-shadow:0 4px 12px #163a5105}.columns{display:grid;grid-template-columns:1.2fr 1fr;gap:18px}button,input,select{border:1px solid #ccd7df;border-radius:8px;background:white;color:inherit;font:inherit;padding:8px 12px;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#00816f;background:#eef8f6}button.primary{background:#006e61;color:white;border-color:#006e61}button:disabled{opacity:.5;cursor:default}input{flex:1;width:140px}#results{max-height:490px;overflow:auto}.item{border-top:1px solid #edf0f3;padding:13px 0;display:flex;align-items:center;gap:8px}.item div{flex:1;overflow-wrap:anywhere}small{display:block;color:#576e80}#status{color:#006e61;font-weight:bold}#notice{color:#9b3919;background:#fff1e6;border-radius:8px;padding:10px 14px;white-space:pre-line}#notice:empty{display:none}#log{font:14px/1.9 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}.tag{color:#006e61;background:#e5f5ef;padding:3px 10px;border-radius:16px}#planned{margin:10px 0;color:#364c5b;white-space:pre-line}button[hidden]{display:none}@media(max-width:830px){.columns{display:block}article{padding:16px}.row{gap:6px}button{padding:7px 10px}}
+</style>
+<header><div><strong>SWJTU &nbsp; / &nbsp; 选课工作台</strong><time id="clock"></time></div></header>
+<main><h1>课程与任务</h1><p>保持独立窗口和本地服务运行。登录失效时请切回学校页面手动登录，已停止的任务不会自动重发。</p>
+<article class="row"><b>登录窗口</b><span id="session" role="status">正在检查本机窗口…</span><button id="focus">切回登录窗口</button><button id="recheck">重新检查</button></article>
+<p id="notice" role="alert"></p>
+<div class="columns"><section><article><div class="row"><button id="check">检查选课状态</button><button id="mine">我的已选</button><span id="status">尚未查询</span></div></article>
+<article><h2>查找教学班</h2><div class="row"><select id="source"><option value="1">优选班</option><option value="0">非优选班</option></select><button id="load" class="primary">查询</button><input id="search" placeholder="在当前页筛选" aria-label="筛选课程"></div>
+<p id="count">按课程名、教师或教学班号筛选</p><div id="results"></div>
+<div id="pages" hidden><button id="prev">上一页</button> <span id="page"></span> <button id="next">下一页</button></div></article></section>
+<section><article><h2>候选顺序 · 最多选一门</h2>
+<p>实时选课使用官网确认窗口。请只保留一个教学平台标签页，在「选修其他课程」或「按优选班选课」中查到目标班号并保持页面打开。执行期间请勿切换或手动点击确认。</p>
+<div class="row"><input id="tid" placeholder="教学班号" maxlength="40"><button id="cap">查余量</button><button id="add">添加</button></div>
+<p id="capacity"></p><div id="choices"></div>
+<p>执行时自动识别轮次。预选只申请第一志愿，等待学校公布结果。实时选课在前一班已满时顺次考虑下一班。最多提交一次。</p>
+<label for="at">本机执行时间 · 留空立即执行</label>
+<div class="row" style="margin:8px 0 16px"><input type="datetime-local" step="1" id="at"><button id="clear">清空时间</button></div>
+<div class="row"><button id="submit" class="primary" disabled>确认选课任务</button><button id="restore" hidden>恢复中断的班号</button></div>
+<small>刷新页面会保留本标签页的候选列表。服务重启后须重新确认时间和任务。</small></article>
+<article><div class="row"><b>当前任务</b><span id="phase" class="tag">空闲</span><button id="cancel" hidden>取消任务</button><button id="ack" hidden>已手动核对</button></div><div id="planned"></div><div id="log" aria-live="polite"></div></article></section></div></main>
+<script>
+const $=id=>document.getElementById(id), choices=[];
+let rows=[],page=1,blocked='',view='',stateBusy=false,saving=false,recovered=[],deadline=0;
+const draftKey='course-draft-v1';
+try{const saved=JSON.parse(sessionStorage.getItem(draftKey)||'[]');if(Array.isArray(saved)&&saved.length<=5&&saved.every(c=>/^[A-Za-z0-9_-]{1,40}$/.test(c?.teachId||'')))choices.push(...saved)}catch{}
+function note(s){$('notice').textContent=s}
+async function api(path,data={}){
+ const res=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Course':'1'},body:JSON.stringify(data)});
+ const d=await res.json();if(!res.ok)throw Error(d.error||'操作失败');return d
+}
+function bind(id,fn){$(id).onclick=async()=>{note('');try{await fn()}catch(e){note(e.message)}}}
+let checking=false;
+async function inspectWindow(){
+ if(checking)return;
+ checking=true;
+ try{
+  const d=await api('session');
+  $('session').textContent=d.message;
+  $('focus').disabled=!['connected','login'].includes(d.state);
+  if(d.state!=='connected')$('status').textContent='尚未查询';
+ }catch{$('session').textContent='无法连接本地服务，请双击 Start.cmd'}
+ finally{checking=false}
+}
+bind('focus',async()=>{await api('focus');await inspectWindow()});
+bind('recheck',inspectWindow);
+window.addEventListener('focus',inspectWindow);
+inspectWindow();
+function button(name,fn){const b=document.createElement('button');b.textContent=name;b.onclick=fn;return b}
+function desc(c){return [c.teachId,c.courseName,c.staffName].filter(Boolean).join(' · ')}
+function item(c){const box=document.createElement('div'),label=document.createElement('div'),details=document.createElement('small');box.className='item';label.textContent=desc(c);details.textContent=[c.courseCode,c.scheduleTime].filter(Boolean).join('  ');label.append(details);box.append(label);return box}
+function add(c){if(!/^[a-zA-Z0-9_-]{1,40}$/.test(c.teachId||''))return note('请输入有效的教学班号');if(choices.length===5||choices.some(x=>x.teachId===c.teachId))return note('教学班重复或已达 5 门上限');choices.push(c);draw()}
+function draw(){
+ try{sessionStorage.setItem(draftKey,JSON.stringify(choices))}catch{note('浏览器未允许保存候选列表')}
+ $('choices').replaceChildren();choices.forEach((c,i)=>{const el=item(c);if(i)el.append(button('上移',()=>{choices.splice(i-1,0,choices.splice(i,1)[0]);draw()}));el.append(button('移除',()=>{choices.splice(i,1);draw()}));$('choices').append(el)})}
+draw()
+bind('restore',()=>{
+ if(choices.length&&!confirm('将当前候选列表替换为上次中断的班号？'))return;
+ choices.splice(0,choices.length,...recovered);$('at').value='';draw();note('已恢复班号，请检查学期和课程，重新选择执行时间。')
+})
+function filter(){const key=$('search').value.toLowerCase();const list=rows.filter(c=>(desc(c)+' '+c.courseCode).toLowerCase().includes(key));$('count').textContent=view+' · '+list.length+' 门';$('results').replaceChildren();for(const c of list){const el=item(c);if(view!=='我的已选')el.append(button('添加',()=>add(c)));$('results').append(el)}}
+async function load(n,mine=false){const pref=$('source').value;rows=await api(mine?'my':'list?preferred='+pref+'&page='+n);page=n;view=mine?'我的已选':pref==='1'?'优选班':'非优选班';$('pages').hidden=mine||pref==='1';$('prev').disabled=n===1;$('next').disabled=rows.length<100;$('page').textContent='第 '+n+' 页';$('search').value='';filter()}
+$('search').oninput=filter;
+bind('load',()=>load(1));bind('mine',()=>load(1,true));bind('prev',()=>load(page-1));bind('next',()=>load(page+1));
+bind('check',async()=>{$('status').textContent='状态未知';const d=await api('status');$('status').textContent=d.open?[d.termName,d.label,'已开放',d.end?'本轮截止 '+d.end:''].filter(Boolean).join(' · '):'选课未开放'})
+const manual=()=>({teachId:$('tid').value.trim().toUpperCase()});
+bind('add',()=>add(manual()));bind('cap',async()=>{
+ const c=manual();$('capacity').textContent='';
+ const r=(await api('capacity',{Choices:[c]})).find(x=>x.teachId===c.teachId);
+ const parts=[c.teachId];
+ if(r?.capacity>0&&Number.isInteger(r.chosenNum)&&r.chosenNum>=0){
+  parts.push('容量 '+r.capacity,'人数 '+r.chosenNum);
+ }else parts.push('余量未知');
+ if(Number.isInteger(r?.applyNumber))parts.push('申请数 '+r.applyNumber);
+ if(r?.hasSelected)parts.push('已选');else if(r?.hasApplied)parts.push('已申请');
+ $('capacity').textContent=parts.join(' · ')+'。预选以学校公布结果为准。';
+})
+bind('clear',()=>{$('at').value=''})
+bind('submit',async()=>{
+ if(!choices.length)return note('请先添加候选班级');
+ const at=$('at').value?new Date($('at').value):null,ids=choices.map(c=>c.teachId).join(',');
+ if(!confirm('按执行时的轮次提交一次。预选只申请第一志愿，实时选课才按余量递补。\n'+choices.map(desc).join('\n↓\n')+'\n'+(at?at.toLocaleString():'立即执行')+'\n确认按此顺序选课？'))return;
+ saving=true;$('submit').disabled=true;
+ try{await api('schedule-page',{Choices:choices,At:at,Confirm:ids})}catch(e){note(e.message+'，请核对当前任务。')}finally{saving=false;await refresh()}
+})
+bind('cancel',async()=>{await api('cancel');await refresh()})
+bind('ack',async()=>{if(confirm('已在学校平台核对 '+blocked+' 的实际结果？这只解除本地暂停，不会提交课程。')){await api('ack',{Confirm:blocked});await refresh()}})
+async function refresh(){
+ if(stateBusy)return;stateBusy=true;
+ try{const s=await api('state');blocked=s.Blocked;$('phase').textContent=s.Phase||'空闲';$('cancel').hidden=s.Phase!=='等待中';$('ack').hidden=!blocked;$('submit').disabled=saving||!!blocked||['等待中','执行中'].includes(s.Phase);
+ recovered=s.Phase==='已中断'?s.Choices:[];$('restore').hidden=!recovered.length;
+ deadline=s.Phase==='等待中'?Date.parse(s.At):0;
+ if(deadline){const n=Math.max(0,Math.ceil((deadline-Date.now())/1000));$('phase').textContent='等待中 · '+[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')}
+ $('planned').textContent=s.Choices?new Date(s.At).toLocaleString()+'\n'+s.Choices.map(desc).join(' → '):'还没有任务';
+ $('log').textContent=(s.Events||[]).slice().reverse().map(e=>e.At+'  '+e.Message).join('\n')
+ }catch{$('submit').disabled=true;$('phase').textContent='服务断开，请核对任务'}finally{stateBusy=false}
+}
+function tick(){$('clock').textContent=new Date().toLocaleString('zh-CN',{hour12:false});refresh()}tick();setInterval(tick,1000);
+</script></html>

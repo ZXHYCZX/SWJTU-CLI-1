@@ -33,7 +33,8 @@ type Options struct {
 	BrowserPath string
 	// ProfileDir is the dedicated profile directory used for the session. If
 	// empty, DefaultProfileDir is used.
-	ProfileDir string
+	ProfileDir    string
+	CourseSession bool
 }
 
 // Page is a snapshot of the active browser tab.
@@ -131,6 +132,9 @@ func New(opts Options) (*Session, error) {
 		chromedp.Flag("window-size", "1280,900"),
 	)
 
+	if opts.CourseSession {
+		allocatorOpts = append(allocatorOpts, chromedp.Flag("remote-debugging-address", "127.0.0.1"), chromedp.Flag("remote-debugging-port", "9222"))
+	}
 	allocatorCtx, allocatorCancel := chromedp.NewExecAllocator(context.Background(), allocatorOpts...)
 	taskCtx, cancel := chromedp.NewContext(allocatorCtx)
 
@@ -218,6 +222,7 @@ func findBrowser(configured string) (string, error) {
 			os.Getenv("PROGRAMFILES(X86)")+`\Google\Chrome\Application\chrome.exe`,
 			os.Getenv("LOCALAPPDATA")+`\Google\Chrome\Application\chrome.exe`,
 			os.Getenv("PROGRAMFILES")+`\Microsoft\Edge\Application\msedge.exe`,
+			os.Getenv("PROGRAMFILES(X86)")+`\Microsoft\Edge\Application\msedge.exe`,
 		)
 	default:
 		candidates = append(candidates,

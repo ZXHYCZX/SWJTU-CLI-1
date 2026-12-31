@@ -25,6 +25,16 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "eval":
+		if err := evaluationCommand(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "course":
+		if err := courseCommand(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "news":
 		cmdNews()
 	case "read":
@@ -51,6 +61,8 @@ func printUsage() {
 	fmt.Println("SWJTU-CLI — 西南交通大学校园信息工具")
 	fmt.Println()
 	fmt.Println("用法:")
+	fmt.Println("  swjtu-cli course help                 课程查询、离线演练与选课")
+	fmt.Println("  swjtu-cli eval help                   课程评价助手")
 	fmt.Println("  swjtu-cli news                        聚合所有站点新闻")
 	fmt.Println("  swjtu-cli news <分类>                 聚合某类站点新闻")
 	fmt.Println("  swjtu-cli news <站点ID>               查看某站点新闻")
