@@ -11,7 +11,14 @@ import (
 func TestRestartStopsAndRequiresReview(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "task.json")
 	e := Engine{file: file}
-	e.gate.send = func(path string, v any) (reply, error) {
+	e.gate.send = func(method, path string, v any) (reply, error) {
+		if path == selectPath {
+			restarted := Engine{file: file}
+			if err := restarted.restore(); err != nil || restarted.state.Blocked != "A" {
+				t.Fatal("missing pending checkpoint", err)
+			}
+			return reply{}, errors.New("timeout")
+		}
 		raw := map[string]string{
 			configPath:                  `{"courseSelectionSysConfig":{"courseMode":"realtime","courseTermID":126}}`,
 			base + "/info":              `{"studentId":"example"}`,
@@ -20,13 +27,6 @@ func TestRestartStopsAndRequiresReview(t *testing.T) {
 			base + "-list/course-capacity?teachIds=A": `[{"teachId":"A","capacity":2,"chosenNum":1}]`,
 		}
 		return reply{Status: 200, Body: json.RawMessage(raw[path])}, nil
-	}
-	e.selectOnPage = func(c Course) error {
-		restarted := Engine{file: file}
-		if err := restarted.restore(); err != nil || restarted.state.Blocked != "A" {
-			t.Fatal("missing pending checkpoint", err)
-		}
-		return errors.New("timeout")
 	}
 	p := Plan{At: time.Now().Add(time.Hour), Confirm: "A", Choices: []Course{{ID: "A"}}}
 	if err := e.schedule(p); err != nil {

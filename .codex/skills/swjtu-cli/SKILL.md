@@ -32,7 +32,7 @@ go build -o swjtu-cli.exe ./cmd/swjtu-cli/
 | `auth login <url>` | Open a dedicated browser for manual login |
 | `auth fetch <url>` | Fetch rendered HTML with the saved browser session |
 | `auth profile` | Show the dedicated browser profile directory |
-| `course drop <teachId>` | Drop a selected course (open 「选课结果查询」 page first; irreversible, confirmed interactively) |
+| `course drop <teachId>` | Drop a selected course via direct encrypted API (irreversible, confirmed interactively) |
 | `lib db` | Database navigation |
 | `lib news` | Library news |
 | `lib search <keyword>` | Academic literature search |

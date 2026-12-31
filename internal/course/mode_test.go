@@ -23,7 +23,7 @@ func TestPreselection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := &Engine{}
 			writes := 0
-			e.gate.send = func(path string, p any) (reply, error) {
+			e.gate.send = func(method, path string, p any) (reply, error) {
 				var body string
 				switch path {
 				case base + "/check-choose-time":

@@ -27,11 +27,9 @@ func courseCommand(args []string) error {
   swjtu-cli course my                      已选课程
   swjtu-cli course capacity B2187          查询余量
   swjtu-cli course grab B2187              输入班号确认，多个候选用英文逗号分隔
-                                          实时选课请先在唯一的官网选课页查到目标班号
   可追加 --at YYYY-MM-DDTHH:MM:SS 按本机时间执行
   swjtu-cli course drop B2187              输入班号确认退课，不可撤销
-                                          请先在官网打开「选课结果查询」并确认目标课程在列表中
-  实际操作前请在本地调试端口 9222 对应的浏览器 登录教学平台。`)
+  实际操作前请在本地调试端口 9222 对应的浏览器 登录教学平台并保留一个平台标签页。`)
 		return nil
 	}
 
@@ -150,7 +148,7 @@ func courseCommand(args []string) error {
 		if err != nil || stat.Mode()&os.ModeCharDevice == 0 {
 			return fmt.Errorf("真实退课需要互动确认")
 		}
-		fmt.Printf("真实退课 · 立即执行 · 不可撤销 · 请确认官网停留在「选课结果查询」页。输入完整班号确认，回车取消 > ")
+		fmt.Printf("真实退课 · 立即执行 · 不可撤销。输入完整班号确认，回车取消 > ")
 		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 		if err != nil || strings.TrimSpace(line) == "" {
 			return fmt.Errorf("已取消")

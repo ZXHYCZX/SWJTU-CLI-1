@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -82,8 +83,30 @@ func (s selectionStatus) submission(id string) (string, map[string]any, error) {
 		p["chooseScore"] = 0
 		return applyPath, p, nil
 	case realtime:
-		return "", nil, errors.New("实时选课由官网页面提交")
+		p["termId"] = s.Term
+		return selectPath, p, nil
 	default:
 		return "", nil, errors.New("未知选课模式")
+	}
+}
+
+// dropSubmission returns the direct API request for dropping a selected course.
+// Realtime mode uses the course-selection drop endpoint; application mode uses
+// the same withdrawal request as the official page's withdraw button.
+func (s selectionStatus) dropSubmission(id string) (string, string, map[string]any, error) {
+	if !s.Open || !validID.MatchString(s.Term) {
+		return "", "", nil, errors.New("未确认学期和开放状态")
+	}
+	switch s.Mode {
+	case realtime:
+		return "POST", dropPath, map[string]any{
+			"termId": s.Term, "teachId": id, "courseSelectionClient": "web",
+		}, nil
+	case application:
+		return "DELETE", base + "-list/" + url.PathEscape(id), map[string]any{
+			"courseSelectionClient": "web",
+		}, nil
+	default:
+		return "", "", nil, errors.New("未知选课模式")
 	}
 }

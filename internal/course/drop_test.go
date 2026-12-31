@@ -2,6 +2,7 @@ package course
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,33 +19,33 @@ type dropHarness struct {
 	present bool
 }
 
-func newDropHarness(t *testing.T, mode string, presentAfter bool, result dropResult) *dropHarness {
+func newDropHarness(t *testing.T, mode string, presentAfter bool, dropReply reply, dropErr error) *dropHarness {
 	t.Helper()
 	h := &dropHarness{file: filepath.Join(t.TempDir(), "course-task.json"), mode: mode}
 	myCalls := 0
 	h.engine = &Engine{file: h.file}
-	h.engine.dropOnPage = func(c Course) (dropResult, error) {
-		if c.ID != "B" || c.Name != "测试课程" {
-			t.Fatalf("unexpected drop target: %#v", c)
-		}
-		h.writes++
-		h.calls = append(h.calls, "dropOnPage")
-		if result.Outcome == "unknown" {
-			return result, os.ErrDeadlineExceeded
-		}
-		if result.Outcome == "error" {
-			return result, os.ErrInvalid
-		}
-		return result, nil
-	}
 	modeValue := "1"
 	if mode == application {
 		modeValue = "2"
 	}
-	h.engine.gate.send = func(path string, payload any) (reply, error) {
-		h.calls = append(h.calls, path)
-		if payload != nil {
-			t.Fatalf("unexpected write through direct transport: %s", path)
+	h.engine.gate.send = func(method, path string, payload any) (reply, error) {
+		h.calls = append(h.calls, method+" "+path)
+		if path == dropPath || (method == "DELETE" && strings.HasPrefix(path, base+"-list/")) {
+			h.writes++
+			p, _ := payload.(map[string]any)
+			if mode == realtime {
+				if method != "POST" || path != dropPath || p["termId"] != "126" || p["teachId"] != "B" || p["courseSelectionClient"] != "web" {
+					t.Fatalf("unexpected realtime drop request: %s %s %#v", method, path, payload)
+				}
+			} else {
+				if method != "DELETE" || path != base+"-list/B" || p["courseSelectionClient"] != "web" {
+					t.Fatalf("unexpected application drop request: %s %s %#v", method, path, payload)
+				}
+			}
+			if dropErr != nil {
+				return reply{}, dropErr
+			}
+			return dropReply, nil
 		}
 		var value string
 		switch path {
@@ -66,7 +67,7 @@ func newDropHarness(t *testing.T, mode string, presentAfter bool, result dropRes
 				value = `{"data":[]}`
 			}
 		default:
-			t.Fatalf("unexpected request: %s", path)
+			t.Fatalf("unexpected request: %s %s", method, path)
 		}
 		return reply{Status: 200, Body: json.RawMessage(value)}, nil
 	}
@@ -74,7 +75,7 @@ func newDropHarness(t *testing.T, mode string, presentAfter bool, result dropRes
 }
 
 func TestDropRealtimeVerified(t *testing.T) {
-	h := newDropHarness(t, realtime, false, dropResult{Outcome: "ok", Message: "退课成功"})
+	h := newDropHarness(t, realtime, false, reply{Status: 200, Body: json.RawMessage(`{"success":true,"msg":"退课成功"}`)}, nil)
 	if err := h.engine.drop(Plan{Choices: []Course{{ID: "B"}}, Confirm: "B"}); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,8 @@ func TestDropRealtimeVerified(t *testing.T) {
 	if _, err := os.Stat(h.file); !os.IsNotExist(err) {
 		t.Fatal("checkpoint not cleared", err)
 	}
-	if strings.Join(h.calls, ",") == "" || !strings.Contains(strings.Join(h.calls, ","), "dropOnPage") {
+	joined := strings.Join(h.calls, ",")
+	if !strings.Contains(joined, "POST "+dropPath) {
 		t.Fatal(h.calls)
 	}
 	if h.engine.gate.nextWrite.Before(time.Now().Add(20 * time.Second)) {
@@ -94,7 +96,7 @@ func TestDropRealtimeVerified(t *testing.T) {
 }
 
 func TestDropUnknownOutcomeBlocksUntilReviewed(t *testing.T) {
-	h := newDropHarness(t, realtime, true, dropResult{Outcome: "unknown", Message: "官网页面中断，无法确定是否已退课"})
+	h := newDropHarness(t, realtime, true, reply{}, errors.New("connection reset"))
 	err := h.engine.drop(Plan{Choices: []Course{{ID: "B"}}, Confirm: "B"})
 	if err == nil || !strings.Contains(err.Error(), "勿重复提交") {
 		t.Fatal(err)
@@ -119,7 +121,7 @@ func TestDropUnknownOutcomeBlocksUntilReviewed(t *testing.T) {
 }
 
 func TestDropExplicitErrorDoesNotBlock(t *testing.T) {
-	h := newDropHarness(t, realtime, true, dropResult{Outcome: "error", Message: "退课失败：已过退课时间"})
+	h := newDropHarness(t, realtime, true, reply{Status: 200, Body: json.RawMessage(`{"success":false,"msg":"退课失败：已过退课时间"}`)}, nil)
 	err := h.engine.drop(Plan{Choices: []Course{{ID: "B"}}, Confirm: "B"})
 	if err == nil || !strings.Contains(err.Error(), "已过退课时间") {
 		t.Fatal(err)
@@ -134,9 +136,9 @@ func TestDropExplicitErrorDoesNotBlock(t *testing.T) {
 }
 
 func TestDropNotSentDoesNotBlockOrCooldown(t *testing.T) {
-	h := newDropHarness(t, realtime, true, dropResult{Outcome: "notsent", Message: "请在独立窗口打开官网「选课结果查询」页面并确认目标课程在列表中"})
+	h := newDropHarness(t, realtime, true, reply{Local: "no-session"}, nil)
 	err := h.engine.drop(Plan{Choices: []Course{{ID: "B"}}, Confirm: "B"})
-	if err == nil || !strings.Contains(err.Error(), "选课结果查询") {
+	if err == nil || !strings.Contains(err.Error(), "登录") {
 		t.Fatal(err)
 	}
 	s := h.engine.snapshot()
@@ -155,12 +157,12 @@ func TestDropNotSentDoesNotBlockOrCooldown(t *testing.T) {
 }
 
 func TestDropApplicationWaitsForReview(t *testing.T) {
-	h := newDropHarness(t, application, true, dropResult{Outcome: "ok", Message: "退课申请已提交，请等待审核"})
+	h := newDropHarness(t, application, true, reply{Status: 200, Body: json.RawMessage(`{"code":"00000","message":"退课成功"}`)}, nil)
 	if err := h.engine.drop(Plan{Choices: []Course{{ID: "B"}}, Confirm: "B"}); err != nil {
 		t.Fatal(err)
 	}
 	s := h.engine.snapshot()
-	if s.Phase != "已申请" || s.Blocked != "" || !strings.Contains(s.Events[len(s.Events)-1].Message, "退课申请已提交") {
+	if s.Phase != "已申请" || s.Blocked != "" || !strings.Contains(s.Events[len(s.Events)-1].Message, "退课申请") {
 		t.Fatal(s)
 	}
 }

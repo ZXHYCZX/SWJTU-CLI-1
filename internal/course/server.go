@@ -26,7 +26,7 @@ func Serve() error {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	e := &Engine{link: b, selectOnPage: b.selectOnPage, dropOnPage: b.dropOnPage, gate: gateway{send: b.send}, file: filepath.Join(dir, "course-task.json")}
+	e := &Engine{link: b, gate: gateway{send: b.sendDirect}, file: filepath.Join(dir, "course-task.json")}
 	if err = e.restore(); err != nil {
 		return err
 	}

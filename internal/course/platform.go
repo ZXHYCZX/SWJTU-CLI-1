@@ -2,7 +2,6 @@ package course
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -21,13 +19,17 @@ const loginHint = "请在 course login 窗口登录扬华学堂，并保持一�
 
 var errNotSent = errors.New("本地检查未通过，未发送请求")
 
+type platformRejectedError struct{ msg string }
+
+func (e *platformRejectedError) Error() string { return e.msg }
+
 type reply struct {
 	Local  string
 	Status int
 	Retry  string
 	Body   json.RawMessage
 }
-type transport func(path string, body any) (reply, error)
+type transport func(method, path string, body any) (reply, error)
 
 // Hold the existing authorized tab for the lifetime of the local service.
 // Closing the CLI must not close the user's login window.
@@ -68,123 +70,6 @@ func (b *browserLink) connect() error {
 	return nil
 }
 
-// The session stays in the browser. No token or page HTML is returned to Go.
-const invoke = `(async(args)=>{
- if(location.origin!=='https://yhxt.swjtu.edu.cn')return {local:'wrong-page'};
- const cookie=document.cookie.split(';').map(x=>x.trim()).find(x=>x.startsWith('ytoken='));
- if(!cookie || !cookie.slice(7))return {local:'no-session'};
- return new Promise(resolve=>{
-   const xhr=new XMLHttpRequest();
-   const query=args.body?'?'+new URLSearchParams(args.body).toString():'';
-   xhr.open(args.body?'POST':'GET','/yethan'+args.path+query);
-   xhr.timeout=12000;
-   xhr.setRequestHeader('Content-Type','application/json');
-   xhr.setRequestHeader('ytoken',cookie.slice(7));
-   xhr.onload=()=>{
-     let body=null;
-     try{body=JSON.parse(xhr.responseText)}catch{}
-     resolve({status:xhr.status,retry:xhr.getResponseHeader('Retry-After')||'',body});
-   };
-   xhr.onerror=xhr.onabort=xhr.ontimeout=()=>resolve({status:0});
-   xhr.send(null);
- });
-})`
-
-//go:embed drop.js
-var dropPage string
-
-type dropResult struct {
-	Outcome string `json:"outcome"`
-	Message string `json:"message"`
-}
-
-func (b *browserLink) dropOnPage(c Course) (dropResult, error) {
-	if err := b.connect(); err != nil {
-		return dropResult{Outcome: "notsent", Message: err.Error()}, fmt.Errorf("%w：%v", errNotSent, err)
-	}
-	args, err := json.Marshal(Course{ID: c.ID, Name: c.Name})
-	if err != nil {
-		return dropResult{Outcome: "notsent", Message: "参数错误"}, errNotSent
-	}
-	ctx, cancel := context.WithTimeout(b.ctx, 95*time.Second)
-	defer cancel()
-	var r dropResult
-	err = chromedp.Run(ctx, chromedp.Evaluate("("+dropPage+")("+string(args)+")", &r,
-		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
-	if err != nil {
-		return dropResult{Outcome: "unknown", Message: "官网页面中断，无法确定是否已退课"}, errors.New("官网页面中断，无法确定是否已退课")
-	}
-	switch r.Outcome {
-	case "notsent":
-		return r, fmt.Errorf("%w：%s", errNotSent, r.Message)
-	case "limited":
-		return r, errPageLimited
-	case "error":
-		if r.Message == "" {
-			r.Message = "退课失败"
-		}
-		return r, errors.New(r.Message)
-	case "ok":
-		return r, nil
-	case "unknown", "":
-		if r.Message == "" {
-			r.Message = "官网未返回明确结果"
-		}
-		r.Outcome = "unknown"
-		return r, errors.New(r.Message)
-	default:
-		return dropResult{Outcome: "unknown", Message: "未知退课结果"}, errors.New("未知退课结果")
-	}
-}
-
-//go:embed realtime.js
-var realtimePage string
-
-var errPageLimited = errors.New("官网提示限流，已暂停五分钟，请核对课表")
-
-func (b *browserLink) selectOnPage(c Course) error {
-	if err := b.connect(); err != nil {
-		return fmt.Errorf("%w：%v", errNotSent, err)
-	}
-	args, err := json.Marshal(Course{ID: c.ID, Code: c.Code, Name: c.Name})
-	if err != nil {
-		return errNotSent
-	}
-	ctx, cancel := context.WithTimeout(b.ctx, 95*time.Second)
-	defer cancel()
-	var reason string
-	err = chromedp.Run(ctx, chromedp.Evaluate("("+realtimePage+")("+string(args)+")", &reason,
-		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
-	if err != nil {
-		return errors.New("官网页面中断，无法确定是否已确认")
-	}
-	if reason == "limited" {
-		return errPageLimited
-	}
-	if reason != "" {
-		return fmt.Errorf("%w：%s", errNotSent, reason)
-	}
-	return nil
-}
-
-func (b *browserLink) send(path string, body any) (reply, error) {
-	if path == selectPath {
-		return reply{Local: "实时选课仅通过官网页面提交"}, nil
-	}
-	if err := b.connect(); err != nil {
-		return reply{Local: err.Error()}, nil
-	}
-	args, _ := json.Marshal(map[string]any{"path": path, "body": body})
-	ctx, cancel := context.WithTimeout(b.ctx, 16*time.Second)
-	defer cancel()
-	var r reply
-	err := chromedp.Run(ctx, chromedp.Evaluate(invoke+"("+string(args)+")", &r, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
-	if err != nil {
-		return reply{}, errors.New("浏览器请求中断")
-	}
-	return r, nil
-}
-
 type Course struct {
 	ID           string `json:"teachId"`
 	Code         string `json:"courseCode,omitempty"`
@@ -220,6 +105,7 @@ func rows(data json.RawMessage) ([]Course, error) {
 const base = "/register/student-course"
 const myPath = base + "-list/my-courses"
 const applyPath = base + "/apply"
+const dropPath = "/register/course-selection/drop"
 
 type gateway struct {
 	send             transport
@@ -240,6 +126,14 @@ func (g *gateway) remaining(at time.Time) int {
 }
 
 func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
+	method := http.MethodGet
+	if payload != nil {
+		method = http.MethodPost
+	}
+	return g.requestMethod(method, path, payload)
+}
+
+func (g *gateway) requestMethod(method, path string, payload any) (json.RawMessage, error) {
 	now := time.Now()
 	if now.Before(g.pause) {
 		return nil, fmt.Errorf("平台请求已暂停至 %s", g.pause.Format("15:04:05"))
@@ -250,11 +144,12 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 	if len(g.recent) >= minuteLimit {
 		return nil, errors.New("已达到每分钟 20 次的本地上限")
 	}
-	if payload != nil && now.Before(g.nextWrite) {
+	isWrite := strings.ToUpper(method) != http.MethodGet
+	if isWrite && now.Before(g.nextWrite) {
 		return nil, errors.New("提交间隔应至少为 30 秒")
 	}
 	g.recent = append(g.recent, now)
-	r, err := g.send(path, payload)
+	r, err := g.send(method, path, payload)
 	if r.Local != "" {
 		g.recent = g.recent[:len(g.recent)-1]
 		msg := r.Local
@@ -263,7 +158,7 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 		}
 		return nil, fmt.Errorf("%s（%w）", msg, errNotSent)
 	}
-	if payload != nil {
+	if isWrite {
 		g.nextWrite = time.Now().Add(30 * time.Second)
 	}
 	if err != nil {
@@ -281,6 +176,9 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 	json.Unmarshal(r.Body, &env)
 	code := fmt.Sprint(env.Code)
 	msg := env.Message + env.Msg + env.Error
+	if r.Status >= 300 && r.Status < 400 {
+		return nil, errors.New("教学平台要求身份验证，请切回登录窗口手动登录，完成后重新查询。未自动重试")
+	}
 	if r.Status == 429 || code == "429" || strings.Contains(msg, "频繁") || strings.Contains(msg, "过快") || strings.Contains(msg, "限流") {
 		g.pause = time.Now().Add(5 * time.Minute)
 		if d, e := time.ParseDuration(r.Retry + "s"); e == nil && d > 5*time.Minute {
@@ -295,7 +193,7 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 		g.pause = time.Now().Add(time.Minute)
 		return nil, errors.New("教学平台拒绝访问（403），请在官网核对选课权限与开放时间。已暂停 1 分钟，未自动重试")
 	}
-	if r.Status == 401 || code == "401" || strings.Contains(msg, "重新登录") || strings.Contains(msg, "未登录") || strings.Contains(msg, "验证码") {
+	if r.Status == 401 || code == "401" || code == "A0230" || strings.Contains(msg, "重新登录") || strings.Contains(msg, "未登录") || strings.Contains(msg, "登录失效") || strings.Contains(msg, "验证码") {
 		return nil, errors.New("教学平台要求身份验证，请切回登录窗口手动登录，完成后重新查询。未自动重试")
 	}
 	if r.Status < 200 || r.Status >= 300 || len(r.Body) == 0 || string(r.Body) == "null" || !json.Valid(r.Body) {
@@ -303,9 +201,9 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 		return nil, errors.New("平台响应异常，暂停 1 分钟")
 	}
 	rejected := env.Error != "" || (env.Code != nil && code != "00000" && code != "0" && code != "200")
-	if payload != nil {
+	if isWrite {
 		flag := env.Status
-		if path == selectPath {
+		if path == selectPath || path == dropPath {
 			flag = env.Success
 		}
 		if flag != nil {
@@ -314,23 +212,23 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 			rejected = true
 		}
 		if env.ErrorCode == "TIME_CONFLICT_CONFIRM" || env.NeedConfirm {
-			return nil, errors.New("时间冲突，已停止，请在学校页面核对")
+			return nil, &platformRejectedError{msg: "时间冲突，已停止，请在学校页面核对"}
 		}
 	}
 	if rejected {
 		if msg == "" {
 			msg = "平台未确认操作成功"
 		}
-		return nil, errors.New(msg)
+		return nil, &platformRejectedError{msg: msg}
 	}
-	if payload != nil {
+	if isWrite {
 		var d struct {
 			NeedConfirm bool
 			Data        struct{ NeedConfirm bool }
 		}
 		json.Unmarshal(env.Data, &d)
 		if d.NeedConfirm || d.Data.NeedConfirm {
-			return nil, errors.New("时间冲突，需要在学校页面确认")
+			return nil, &platformRejectedError{msg: "时间冲突，需要在学校页面确认"}
 		}
 	}
 	if len(env.Data) > 0 {
@@ -338,6 +236,7 @@ func (g *gateway) request(path string, payload any) (json.RawMessage, error) {
 	}
 	return r.Body, nil
 }
+
 func (g *gateway) list(path string) ([]Course, error) {
 	data, err := g.request(path, nil)
 	if err != nil {

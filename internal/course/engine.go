@@ -29,17 +29,15 @@ type State struct {
 	Blocked string
 }
 type Engine struct {
-	selectOnPage func(Course) error
-	dropOnPage   func(Course) (dropResult, error)
-	link         *browserLink
-	file         string
-	mu           sync.Mutex
-	busy         sync.Mutex
-	gate         gateway
-	state        State
-	timer        *time.Timer
-	seq          int
-	owner        string
+	link  *browserLink
+	file  string
+	mu    sync.Mutex
+	busy  sync.Mutex
+	gate  gateway
+	state State
+	timer *time.Timer
+	seq   int
+	owner string
 }
 
 func (e *Engine) log(msg string) {
@@ -235,9 +233,6 @@ func (e *Engine) executeDrop(c Course, owner string) (string, string, string) {
 		return stop("课程名称不匹配，未提交")
 	}
 	name := current.Name
-	if e.dropOnPage == nil {
-		return stop("未连接官网选课结果页面")
-	}
 	if g.remaining(time.Now()) < 2 || time.Now().Before(g.nextWrite) {
 		return stop("本地请求额度或提交间隔不足，未提交")
 	}
@@ -247,17 +242,13 @@ func (e *Engine) executeDrop(c Course, owner string) (string, string, string) {
 	e.mu.Lock()
 	e.log("退课 " + c.ID + " " + name + "，不自动重试")
 	e.mu.Unlock()
-	g.recent = append(g.recent, time.Now())
-	res, _ := e.dropOnPage(Course{ID: c.ID, Name: name})
-	if res.Outcome == "notsent" {
-		if len(g.recent) > 0 {
-			g.recent = g.recent[:len(g.recent)-1]
-		}
-		return stop(res.Message)
+	method, path, payload, err := s.dropSubmission(c.ID)
+	if err != nil {
+		return stop(err.Error())
 	}
-	g.nextWrite = time.Now().Add(30 * time.Second)
-	if res.Outcome == "limited" {
-		g.pause = time.Now().Add(5 * time.Minute)
+	_, dropErr := g.requestMethod(method, path, payload)
+	if errors.Is(dropErr, errNotSent) {
+		return stop(dropErr.Error())
 	}
 	pending := func(reason string) (string, string, string) {
 		if reason == "" {
@@ -272,34 +263,20 @@ func (e *Engine) executeDrop(c Course, owner string) (string, string, string) {
 	if find(after, c.ID) == nil {
 		return "已退课", c.ID + " 已从已选课程中移除", ""
 	}
+	var rejected *platformRejectedError
+	if dropErr != nil && !errors.As(dropErr, &rejected) {
+		return pending(dropErr.Error())
+	}
 	if s.Mode == application {
-		if res.Outcome == "ok" {
-			msg := res.Message
-			if msg == "" {
-				msg = "退课申请已提交，请等待审核"
-			}
-			return "已申请", c.ID + " · " + msg, ""
+		if dropErr == nil {
+			return "已申请", c.ID + " · 退课申请已提交，请等待审核", ""
 		}
-		if res.Outcome == "error" {
-			msg := res.Message
-			if msg == "" {
-				msg = "退课申请失败"
-			}
-			return "未退课", msg, ""
-		}
-		return pending(res.Message)
+		return "未退课", dropErr.Error(), ""
 	}
-	if res.Outcome == "error" {
-		msg := res.Message
-		if msg == "" {
-			msg = "平台未确认退课成功"
-		}
-		return "未退课", msg, ""
+	if dropErr != nil {
+		return "未退课", dropErr.Error(), ""
 	}
-	if res.Message != "" {
-		return pending(res.Message)
-	}
-	return pending("已操作官网确认，已选列表尚未移除该课程，请检查官网提示")
+	return pending("平台返回成功但已选列表尚未移除该课程，请检查官网提示")
 }
 
 func (e *Engine) cancel() error {
@@ -410,9 +387,6 @@ func (e *Engine) execute(cs []Course, at time.Time, owner string) (string, strin
 				continue
 			}
 		}
-		if s.Mode == realtime && e.selectOnPage == nil {
-			return stop("未连接官网选课页面")
-		}
 		if time.Since(at) > 45*time.Second {
 			return stop("检查耗时过长，请重新确认")
 		}
@@ -425,29 +399,18 @@ func (e *Engine) execute(cs []Course, at time.Time, owner string) (string, strin
 		e.mu.Lock()
 		e.log("提交 " + c.ID + "，不自动重试")
 		e.mu.Unlock()
-		if s.Mode == realtime {
-			g.recent = append(g.recent, time.Now())
-			err = e.selectOnPage(c)
-			if errors.Is(err, errPageLimited) {
-				g.pause = time.Now().Add(5 * time.Minute)
-			}
-			if !errors.Is(err, errNotSent) {
-				g.nextWrite = time.Now().Add(30 * time.Second)
-			}
-		} else {
-			path, payload, buildErr := s.submission(c.ID)
-			if buildErr != nil {
-				return stop(buildErr.Error())
-			}
-			_, err = g.request(path, payload)
+		path, payload, buildErr := s.submission(c.ID)
+		if buildErr != nil {
+			return stop(buildErr.Error())
 		}
+		_, err = g.request(path, payload)
 		if errors.Is(err, errNotSent) {
 			return stop(err.Error())
 		}
 		pending := func(reason string) (string, string, string) {
 			return "待核对", c.ID + " · " + reason + "。请核对学校申请记录或课表，勿重复提交", c.ID
 		}
-		if err != nil && (s.Mode == application || errors.Is(err, errPageLimited)) {
+		if err != nil && s.Mode == application {
 			return pending(err.Error())
 		}
 		if s.Mode == application {
@@ -470,7 +433,7 @@ func (e *Engine) execute(cs []Course, at time.Time, owner string) (string, strin
 			if submitErr != nil {
 				return pending(submitErr.Error())
 			}
-			return pending("已操作官网确认，已选列表尚未显示，请检查官网提示")
+			return pending("平台返回成功，已选列表尚未显示，请检查官网提示")
 		}
 		return "已核实", c.ID + " 已出现在已选课程中", ""
 	}

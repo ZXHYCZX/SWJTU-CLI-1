@@ -4,7 +4,7 @@
 *{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#152e42;font:15px/1.6 "Microsoft YaHei",sans-serif}header{background:#102e43;color:white}header div,main{width:min(1180px,94%);margin:auto}header div,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header div{padding:20px 0;justify-content:space-between}header strong{letter-spacing:2px}header time{font:17px monospace;color:#95e7d6}h1{font-size:27px;margin:24px 0 2px}h2{font-size:18px;margin:0 0 14px}p{margin:4px 0 14px;color:#556879}article{background:white;border:1px solid #dce3ea;border-radius:14px;padding:22px;margin-bottom:16px;box-shadow:0 4px 12px #163a5105}.columns{display:grid;grid-template-columns:1.2fr 1fr;gap:18px}button,input,select{border:1px solid #ccd7df;border-radius:8px;background:white;color:inherit;font:inherit;padding:8px 12px;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#00816f;background:#eef8f6}button.primary{background:#006e61;color:white;border-color:#006e61}button:disabled{opacity:.5;cursor:default}input{flex:1;width:140px}#results{max-height:490px;overflow:auto}.item{border-top:1px solid #edf0f3;padding:13px 0;display:flex;align-items:center;gap:8px}.item div{flex:1;overflow-wrap:anywhere}small{display:block;color:#576e80}#status{color:#006e61;font-weight:bold}#notice{color:#9b3919;background:#fff1e6;border-radius:8px;padding:10px 14px;white-space:pre-line}#notice:empty{display:none}#log{font:14px/1.9 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}.tag{color:#006e61;background:#e5f5ef;padding:3px 10px;border-radius:16px}#planned{margin:10px 0;color:#364c5b;white-space:pre-line}button[hidden]{display:none}@media(max-width:830px){.columns{display:block}article{padding:16px}.row{gap:6px}button{padding:7px 10px}}
 </style>
 <header><div><strong>SWJTU &nbsp; / &nbsp; 选课工作台</strong><time id="clock"></time></div></header>
-<main><h1>课程与任务</h1><p>保持独立窗口和本地服务运行。登录失效时请切回学校页面手动登录，已停止的任务不会自动重发。退课请先在独立窗口打开「选课结果查询」并确认目标课程在列表中；退课不可撤销，不会自动重试。</p>
+<main><h1>课程与任务</h1><p>保持独立窗口和本地服务运行。登录失效时请切回学校页面手动登录，已停止的任务不会自动重发。实时选课与退课由本地服务直接发送加密请求，请保留一个已登录的教学平台标签页；退课不可撤销，不会自动重试。</p>
 <article class="row"><b>登录窗口</b><span id="session" role="status">正在检查本机窗口…</span><button id="focus">切回登录窗口</button><button id="recheck">重新检查</button></article>
 <p id="notice" role="alert"></p>
 <div class="columns"><section><article><div class="row"><button id="check">检查选课状态</button><button id="mine">我的已选</button><span id="status">尚未查询</span></div></article>
@@ -12,7 +12,7 @@
 <p id="count">按课程名、教师或教学班号筛选</p><div id="results"></div>
 <div id="pages" hidden><button id="prev">上一页</button> <span id="page"></span> <button id="next">下一页</button></div></article></section>
 <section><article><h2>候选顺序 · 最多选一门</h2>
-<p>实时选课使用官网确认窗口。请只保留一个教学平台标签页，在「选修其他课程」或「按优选班选课」中查到目标班号并保持页面打开。执行期间请勿切换或手动点击确认。</p>
+<p>实时选课与退课由本地服务直接发送加密请求，请保持独立浏览器已登录并保留一个教学平台标签页。执行期间请勿切换窗口或手动操作。</p>
 <div class="row"><input id="tid" placeholder="教学班号" maxlength="40"><button id="cap">查余量</button><button id="add">添加</button></div>
 <p id="capacity"></p><div id="choices"></div>
 <p>执行时自动识别轮次。预选只申请第一志愿，等待学校公布结果。实时选课在前一班已满时顺次考虑下一班。最多提交一次。</p>
@@ -62,7 +62,7 @@ bind('restore',()=>{
 })
 function filter(){const key=$('search').value.toLowerCase();const list=rows.filter(c=>(desc(c)+' '+c.courseCode).toLowerCase().includes(key));$('count').textContent=view+' · '+list.length+' 门';$('results').replaceChildren();for(const c of list){const el=item(c);if(view!=='我的已选')el.append(button('添加',()=>add(c)));else el.append(button('退课',()=>dropCourse(c)));$('results').append(el)}}
 async function dropCourse(c){
- const id=prompt('真实退课不可撤销。请确认独立窗口已打开「选课结果查询」页面且该课程在列表中。\n输入教学班号 '+c.teachId+' 确认退课：','');
+ const id=prompt('真实退课不可撤销。\n输入教学班号 '+c.teachId+' 确认退课：','');
  if(id===null)return;
  if(id.trim().toUpperCase()!==c.teachId.toUpperCase())return note('输入的班号不一致，已取消');
  note('');

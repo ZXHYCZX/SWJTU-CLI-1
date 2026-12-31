@@ -64,7 +64,7 @@ func TestReuseAndPin(t *testing.T) {
 
 func TestManualLoginRecovery(t *testing.T) {
 	calls := 0
-	g := gateway{send: func(string, any) (reply, error) {
+	g := gateway{send: func(string, string, any) (reply, error) {
 		calls++
 		switch calls {
 		case 1:
