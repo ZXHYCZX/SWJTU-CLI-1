@@ -30,6 +30,7 @@ type State struct {
 }
 type Engine struct {
 	selectOnPage func(Course) error
+	dropOnPage   func(Course) (dropResult, error)
 	link         *browserLink
 	file         string
 	mu           sync.Mutex
@@ -143,6 +144,164 @@ func (e *Engine) schedule(p Plan) error {
 	e.timer = time.AfterFunc(time.Until(p.At), func() { e.run(seq) })
 	return nil
 }
+func (e *Engine) drop(p Plan) error {
+	if len(p.Choices) != 1 || p.Confirm != p.Choices[0].ID || !validID.MatchString(p.Choices[0].ID) {
+		return errors.New("请确认要退的教学班号")
+	}
+	if !e.busy.TryLock() {
+		return errors.New("正在查询或提交，请稍后再试")
+	}
+	defer e.busy.Unlock()
+	e.mu.Lock()
+	if e.state.Phase == "等待中" || e.state.Phase == "执行中" || e.state.Blocked != "" {
+		e.mu.Unlock()
+		return errors.New("已有任务，或上次结果尚未核对")
+	}
+	e.mu.Unlock()
+	g := &e.gate
+	now := time.Now()
+	if now.Before(g.nextWrite) {
+		return errors.New("尚在提交冷却期，请稍后执行")
+	}
+	if g.remaining(now) < executionBudget {
+		return errors.New("本地请求额度不足，请稍后执行")
+	}
+	owner, err := g.identity()
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.owner = owner
+	e.state.Mode, e.state.Term = "", ""
+	e.state.Choices = append([]Course(nil), p.Choices...)
+	e.state.At = now
+	e.state.Phase = "执行中"
+	e.state.Blocked = ""
+	e.log("提交退课 " + p.Choices[0].ID + "，不自动重试")
+	e.mu.Unlock()
+	phase, msg, blocked := e.executeDrop(p.Choices[0], owner)
+	e.mu.Lock()
+	e.state.Phase, e.state.Blocked = phase, blocked
+	e.log(msg)
+	if blocked == "" {
+		if e.clear() != nil {
+			e.log("本地记录清理失败，重启后请核对任务")
+		}
+	}
+	e.mu.Unlock()
+	if phase != "已退课" && phase != "已申请" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (e *Engine) executeDrop(c Course, owner string) (string, string, string) {
+	g := &e.gate
+	stop := func(msg string) (string, string, string) { return "未提交", msg, "" }
+	if e.link != nil {
+		if err := e.link.connect(); err != nil {
+			return stop(err.Error())
+		}
+		e.link.pinned = true
+		defer func() { e.link.pinned = false }()
+	}
+	s, err := g.status()
+	if err != nil {
+		return stop(err.Error())
+	}
+	if !s.Open {
+		return stop("选课未开放，已停止")
+	}
+	e.mu.Lock()
+	e.state.Mode, e.state.Term = s.Mode, s.Term
+	e.log(s.Name + " · " + s.Label)
+	e.mu.Unlock()
+	account, err := g.identity()
+	if err != nil {
+		return stop(err.Error())
+	}
+	if account != owner {
+		return stop("登录账号变化，已停止")
+	}
+	my, err := g.list(myPath)
+	if err != nil {
+		return stop(err.Error())
+	}
+	current := find(my, c.ID)
+	if current == nil {
+		return stop(c.ID + " 不在已选课程中，未提交")
+	}
+	if c.Name != "" && current.Name != "" && c.Name != current.Name {
+		return stop("课程名称不匹配，未提交")
+	}
+	name := current.Name
+	if e.dropOnPage == nil {
+		return stop("未连接官网选课结果页面")
+	}
+	if g.remaining(time.Now()) < 2 || time.Now().Before(g.nextWrite) {
+		return stop("本地请求额度或提交间隔不足，未提交")
+	}
+	if err := e.save(checkpoint{IDs: []string{c.ID}, At: time.Now(), Pending: c.ID, Action: "drop"}); err != nil {
+		return stop("无法保存待核对记录，未提交")
+	}
+	e.mu.Lock()
+	e.log("退课 " + c.ID + " " + name + "，不自动重试")
+	e.mu.Unlock()
+	g.recent = append(g.recent, time.Now())
+	res, _ := e.dropOnPage(Course{ID: c.ID, Name: name})
+	if res.Outcome == "notsent" {
+		if len(g.recent) > 0 {
+			g.recent = g.recent[:len(g.recent)-1]
+		}
+		return stop(res.Message)
+	}
+	g.nextWrite = time.Now().Add(30 * time.Second)
+	if res.Outcome == "limited" {
+		g.pause = time.Now().Add(5 * time.Minute)
+	}
+	pending := func(reason string) (string, string, string) {
+		if reason == "" {
+			reason = "结果未确认"
+		}
+		return "待核对", c.ID + " · " + reason + "。请核对学校课表，勿重复提交", c.ID
+	}
+	after, err := g.list(myPath)
+	if err != nil {
+		return pending(err.Error())
+	}
+	if find(after, c.ID) == nil {
+		return "已退课", c.ID + " 已从已选课程中移除", ""
+	}
+	if s.Mode == application {
+		if res.Outcome == "ok" {
+			msg := res.Message
+			if msg == "" {
+				msg = "退课申请已提交，请等待审核"
+			}
+			return "已申请", c.ID + " · " + msg, ""
+		}
+		if res.Outcome == "error" {
+			msg := res.Message
+			if msg == "" {
+				msg = "退课申请失败"
+			}
+			return "未退课", msg, ""
+		}
+		return pending(res.Message)
+	}
+	if res.Outcome == "error" {
+		msg := res.Message
+		if msg == "" {
+			msg = "平台未确认退课成功"
+		}
+		return "未退课", msg, ""
+	}
+	if res.Message != "" {
+		return pending(res.Message)
+	}
+	return pending("已操作官网确认，已选列表尚未移除该课程，请检查官网提示")
+}
+
 func (e *Engine) cancel() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

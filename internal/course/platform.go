@@ -90,6 +90,53 @@ const invoke = `(async(args)=>{
  });
 })`
 
+//go:embed drop.js
+var dropPage string
+
+type dropResult struct {
+	Outcome string `json:"outcome"`
+	Message string `json:"message"`
+}
+
+func (b *browserLink) dropOnPage(c Course) (dropResult, error) {
+	if err := b.connect(); err != nil {
+		return dropResult{Outcome: "notsent", Message: err.Error()}, fmt.Errorf("%w：%v", errNotSent, err)
+	}
+	args, err := json.Marshal(Course{ID: c.ID, Name: c.Name})
+	if err != nil {
+		return dropResult{Outcome: "notsent", Message: "参数错误"}, errNotSent
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, 95*time.Second)
+	defer cancel()
+	var r dropResult
+	err = chromedp.Run(ctx, chromedp.Evaluate("("+dropPage+")("+string(args)+")", &r,
+		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
+	if err != nil {
+		return dropResult{Outcome: "unknown", Message: "官网页面中断，无法确定是否已退课"}, errors.New("官网页面中断，无法确定是否已退课")
+	}
+	switch r.Outcome {
+	case "notsent":
+		return r, fmt.Errorf("%w：%s", errNotSent, r.Message)
+	case "limited":
+		return r, errPageLimited
+	case "error":
+		if r.Message == "" {
+			r.Message = "退课失败"
+		}
+		return r, errors.New(r.Message)
+	case "ok":
+		return r, nil
+	case "unknown", "":
+		if r.Message == "" {
+			r.Message = "官网未返回明确结果"
+		}
+		r.Outcome = "unknown"
+		return r, errors.New(r.Message)
+	default:
+		return dropResult{Outcome: "unknown", Message: "未知退课结果"}, errors.New("未知退课结果")
+	}
+}
+
 //go:embed realtime.js
 var realtimePage string
 

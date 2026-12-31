@@ -13,6 +13,7 @@ type checkpoint struct {
 	IDs     []string
 	At      time.Time
 	Pending string
+	Action  string
 }
 
 func (e *Engine) save(c checkpoint) error {
@@ -59,7 +60,8 @@ func (e *Engine) restore() error {
 	}
 	var c checkpoint
 	invalid := errors.New("任务记录损坏，请先在学校平台核对结果")
-	if json.Unmarshal(data, &c) != nil || len(c.IDs) == 0 || len(c.IDs) > 5 || c.At.IsZero() {
+	if json.Unmarshal(data, &c) != nil || len(c.IDs) == 0 || len(c.IDs) > 5 || c.At.IsZero() ||
+		(c.Action != "" && c.Action != "drop") || (c.Action == "drop" && len(c.IDs) != 1) {
 		return invalid
 	}
 	for _, id := range c.IDs {
@@ -75,7 +77,11 @@ func (e *Engine) restore() error {
 		}
 		e.state.Blocked = c.Pending
 		e.state.Phase = "待核对"
-		e.log("上次提交 " + c.Pending + " 时服务中断或结果未知，请先核对学校课表。未重发。")
+		if c.Action == "drop" {
+			e.log("上次退课 " + c.Pending + " 时服务中断或结果未知，请先核对学校课表。未重发。")
+		} else {
+			e.log("上次提交 " + c.Pending + " 时服务中断或结果未知，请先核对学校课表。未重发。")
+		}
 	} else {
 		e.state.Phase = "已中断"
 		e.log("原任务已停止，请核对班号并重新设置时间。不会自动执行。")

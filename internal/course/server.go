@@ -26,7 +26,7 @@ func Serve() error {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	e := &Engine{link: b, selectOnPage: b.selectOnPage, gate: gateway{send: b.send}, file: filepath.Join(dir, "course-task.json")}
+	e := &Engine{link: b, selectOnPage: b.selectOnPage, dropOnPage: b.dropOnPage, gate: gateway{send: b.send}, file: filepath.Join(dir, "course-task.json")}
 	if err = e.restore(); err != nil {
 		return err
 	}
@@ -78,6 +78,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/schedule", "/schedule-page":
 		err := e.schedule(p)
+		send(e.snapshot(), err)
+		return
+	case "/drop":
+		err := e.drop(p)
 		send(e.snapshot(), err)
 		return
 	case "/cancel":

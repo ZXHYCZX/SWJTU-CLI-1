@@ -29,6 +29,8 @@ func courseCommand(args []string) error {
   swjtu-cli course grab B2187              输入班号确认，多个候选用英文逗号分隔
                                           实时选课请先在唯一的官网选课页查到目标班号
   可追加 --at YYYY-MM-DDTHH:MM:SS 按本机时间执行
+  swjtu-cli course drop B2187              输入班号确认退课，不可撤销
+                                          请先在官网打开「选课结果查询」并确认目标课程在列表中
   实际操作前请在本地调试端口 9222 对应的浏览器 登录教学平台。`)
 		return nil
 	}
@@ -135,6 +137,29 @@ func courseCommand(args []string) error {
 			p.Confirm = strings.ToUpper(strings.TrimSpace(line))
 			path = "schedule-page"
 		}
+	case "drop":
+		if len(args) != 2 {
+			return fmt.Errorf("drop 只需要一个教学班号")
+		}
+		id := strings.ToUpper(strings.TrimSpace(args[1]))
+		if id == "" {
+			return fmt.Errorf("需要教学班号")
+		}
+		p.Choices = append(p.Choices, course.Course{ID: id})
+		stat, err := os.Stdin.Stat()
+		if err != nil || stat.Mode()&os.ModeCharDevice == 0 {
+			return fmt.Errorf("真实退课需要互动确认")
+		}
+		fmt.Printf("真实退课 · 立即执行 · 不可撤销 · 请确认官网停留在「选课结果查询」页。输入完整班号确认，回车取消 > ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil || strings.TrimSpace(line) == "" {
+			return fmt.Errorf("已取消")
+		}
+		p.Confirm = strings.ToUpper(strings.TrimSpace(line))
+		if p.Confirm != id {
+			return fmt.Errorf("班号不一致，已取消")
+		}
+		path = "drop"
 	default:
 		return fmt.Errorf("请查看 course help")
 	}
@@ -145,7 +170,11 @@ func courseCommand(args []string) error {
 	}
 	req.Header.Set("X-Course", "1")
 	req.Header.Set("Content-Type", "application/json")
-	client := http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	timeout := 40 * time.Second
+	if path == "drop" {
+		timeout = 120 * time.Second
+	}
+	client := http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("无法确认本机服务响应，请检查 course serve 和 course state，不要重复提交")
