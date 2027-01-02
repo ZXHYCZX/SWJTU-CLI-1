@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/target"
@@ -34,10 +35,11 @@ type transport func(method, path string, body any) (reply, error)
 // Hold the existing authorized tab for the lifetime of the local service.
 // Closing the CLI must not close the user's login window.
 type browserLink struct {
-	pinned  bool
-	id      string
-	ctx     context.Context
-	release context.CancelFunc
+	pinned    bool
+	id        string
+	ctx       context.Context
+	release   context.CancelFunc
+	reloginMu sync.Mutex
 }
 
 func (b *browserLink) connect() error {
@@ -193,7 +195,7 @@ func (g *gateway) requestMethod(method, path string, payload any) (json.RawMessa
 		g.pause = time.Now().Add(time.Minute)
 		return nil, errors.New("教学平台拒绝访问（403），请在官网核对选课权限与开放时间。已暂停 1 分钟，未自动重试")
 	}
-	if r.Status == 401 || code == "401" || code == "A0230" || strings.Contains(msg, "重新登录") || strings.Contains(msg, "未登录") || strings.Contains(msg, "登录失效") || strings.Contains(msg, "验证码") {
+	if r.Status == 401 || code == "401" || code == "A0230" || strings.Contains(msg, "重新登录") || strings.Contains(msg, "未登录") || strings.Contains(msg, "登录失效") || strings.Contains(msg, "未认证") || strings.Contains(msg, "请先登录") || strings.Contains(msg, "验证码") {
 		return nil, errors.New("教学平台要求身份验证，请切回登录窗口手动登录，完成后重新查询。未自动重试")
 	}
 	if r.Status < 200 || r.Status >= 300 || len(r.Body) == 0 || string(r.Body) == "null" || !json.Valid(r.Body) {
